@@ -1,0 +1,165 @@
+import * as THREE from 'three';
+import { SimplifyModifier } from 'three/examples/jsm/modifiers/SimplifyModifier.js';
+import type { ImportedPart } from '../types/melee';
+
+const MAX_SIMPLIFY_VERTICES = 60_000;
+
+export interface SimplifyReport {
+  before: number;
+  after: number;
+  simplified: number;
+  skipped: string[];
+}
+
+export function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
+  return Math.floor((geometry.index?.count ?? geometry.getAttribute('position')?.count ?? 0) / 3);
+}
+
+export function enumerateMeshes(root: THREE.Object3D): ImportedPart[] {
+  const parts: ImportedPart[] = [];
+  const size = new THREE.Vector3();
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const id = `part_${parts.length}`;
+    object.userData.khrPartId = id;
+    object.geometry.computeBoundingBox();
+    object.geometry.boundingBox?.getSize(size);
+    parts.push({
+      id,
+      name: object.name || `Mesh ${parts.length}`,
+      triangles: countGeometryTriangles(object.geometry),
+      visible: object.visible,
+      removed: false,
+      isGrip: false,
+      supported: !(object instanceof THREE.SkinnedMesh),
+      size: [size.x, size.y, size.z],
+    });
+  });
+  return parts;
+}
+
+export function setPartVisibility(root: THREE.Object3D, ids: string[], visible: boolean): void {
+  const targets = new Set(ids);
+  root.traverse((object) => {
+    if (object instanceof THREE.Mesh && targets.has(object.userData.khrPartId)) object.visible = visible;
+  });
+}
+
+/** Return a non-indexed copy with zero-area faces removed; all vertex attributes are retained. */
+export function cleanDegenerateTriangles(geometry: THREE.BufferGeometry): THREE.BufferGeometry {
+  const position = geometry.getAttribute('position');
+  const output = new THREE.BufferGeometry();
+  if (!position) return output;
+
+  const attributes = Object.entries(geometry.attributes).map(([name, attribute]) => ({
+    name,
+    attribute,
+    values: [] as number[],
+  }));
+  const index = geometry.index;
+  const triangleCount = countGeometryTriangles(geometry);
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+
+  const readComponent = (attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, vertex: number, component: number) => {
+    if (component === 0) return attribute.getX(vertex);
+    if (component === 1) return attribute.getY(vertex);
+    if (component === 2) return attribute.getZ(vertex);
+    return attribute.getW(vertex);
+  };
+
+  for (let triangle = 0; triangle < triangleCount; triangle++) {
+    const corners = [0, 1, 2].map((corner) => index ? index.getX(triangle * 3 + corner) : triangle * 3 + corner);
+    a.fromBufferAttribute(position, corners[0]);
+    b.fromBufferAttribute(position, corners[1]);
+    c.fromBufferAttribute(position, corners[2]);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    if (ab.cross(ac).lengthSq() <= 1e-16) continue;
+
+    for (const vertex of corners) {
+      for (const entry of attributes) {
+        for (let component = 0; component < entry.attribute.itemSize; component++) {
+          entry.values.push(readComponent(entry.attribute, vertex, component));
+        }
+      }
+    }
+  }
+
+  for (const entry of attributes) {
+    output.setAttribute(entry.name, new THREE.Float32BufferAttribute(entry.values, entry.attribute.itemSize));
+  }
+  if (!output.getAttribute('normal') && output.getAttribute('position')?.count) output.computeVertexNormals();
+  output.computeBoundingBox();
+  output.computeBoundingSphere();
+  return output;
+}
+
+function originalGeometry(mesh: THREE.Mesh): THREE.BufferGeometry {
+  const existing = mesh.userData.khrOriginalGeometry as THREE.BufferGeometry | undefined;
+  if (existing) return existing;
+  mesh.userData.khrOriginalGeometry = mesh.geometry;
+  return mesh.geometry;
+}
+
+export function simplifyStaticScene(root: THREE.Object3D, ratio: number): SimplifyReport {
+  const modifier = new SimplifyModifier();
+  const report: SimplifyReport = { before: 0, after: 0, simplified: 0, skipped: [] };
+  const keepRatio = THREE.MathUtils.clamp(ratio, 0.1, 1);
+
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const original = originalGeometry(object);
+    const before = countGeometryTriangles(original);
+    report.before += before;
+    report.after += countGeometryTriangles(object.geometry);
+
+    if (object instanceof THREE.SkinnedMesh) {
+      report.skipped.push(`${object.name || object.userData.khrPartId}: skinned mesh`);
+      return;
+    }
+    const position = original.getAttribute('position');
+    if (!position || before < 24) {
+      report.skipped.push(`${object.name || object.userData.khrPartId}: too few triangles`);
+      return;
+    }
+    if (position.count > MAX_SIMPLIFY_VERTICES) {
+      report.skipped.push(`${object.name || object.userData.khrPartId}: over ${MAX_SIMPLIFY_VERTICES.toLocaleString()} vertices`);
+      return;
+    }
+
+    const removeCount = Math.floor(position.count * (1 - keepRatio));
+    if (removeCount < 3) return;
+    const simplified = modifier.modify(original, removeCount);
+    const cleaned = cleanDegenerateTriangles(simplified);
+    simplified.dispose();
+    const after = countGeometryTriangles(cleaned);
+    if (after < 4 || after >= before) {
+      cleaned.dispose();
+      report.skipped.push(`${object.name || object.userData.khrPartId}: no safe reduction`);
+      return;
+    }
+    if (object.geometry !== original) object.geometry.dispose();
+    object.geometry = cleaned;
+    report.simplified++;
+  });
+
+  report.after = 0;
+  root.traverse((object) => {
+    if (object instanceof THREE.Mesh) report.after += countGeometryTriangles(object.geometry);
+  });
+  return report;
+}
+
+export function restoreOriginalScene(root: THREE.Object3D): void {
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const original = object.userData.khrOriginalGeometry as THREE.BufferGeometry | undefined;
+    if (!original || object.geometry === original) return;
+    object.geometry.dispose();
+    object.geometry = original;
+  });
+}
