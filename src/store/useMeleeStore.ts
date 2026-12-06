@@ -253,7 +253,7 @@ interface MeleeStore {
   physicsPaused: boolean;
   throttle: number;
   physicsResetKey: number;
-  physicsTelemetry: { speed: number; center: Vec3; links: number };
+  physicsTelemetry: { speed: number; center: Vec3; links: number; hits?: number; damage?: number };
   setWeaponName: (name: string) => void;
   setSourceMode: (mode: SourceMode) => void;
   setHandedness: (handedness: Handedness) => void;
@@ -280,7 +280,7 @@ interface MeleeStore {
   setThrottle: (throttle: number) => void;
   togglePhysicsPaused: () => void;
   resetPhysics: () => void;
-  setPhysicsTelemetry: (telemetry: { speed: number; center: Vec3; links: number }) => void;
+  setPhysicsTelemetry: (telemetry: { speed: number; center: Vec3; links: number; hits?: number; damage?: number }) => void;
 }
 
 function visibleTriangles(root: THREE.Object3D | null): number {
@@ -336,7 +336,7 @@ export const useMeleeStore = create<MeleeStore>((set) => ({
   physicsPaused: false,
   throttle: 0.55,
   physicsResetKey: 0,
-  physicsTelemetry: { speed: 0, center: [0, 0, 0], links: 0 },
+  physicsTelemetry: { speed: 0, center: [0, 0, 0], links: 0, hits: 0, damage: 0 },
   setWeaponName: (weaponName) => set({ weaponName }),
   setSourceMode: (sourceMode) => set({ sourceMode }),
   setHandedness: (handedness) => set({ handedness }),

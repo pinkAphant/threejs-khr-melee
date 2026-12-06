@@ -12,9 +12,15 @@ import { useMeleeStore } from '../store/useMeleeStore';
 import { buildMeleeWeapon } from '../cad/buildMeleeWeapon';
 import { disposeObjectTree } from '../cad/geometryUtils';
 import { getChainDriveTangent, getChainGuideCorrection, getChainServoMotion, sampleChainPath } from '../physics/chainPath';
+import { stepChainsawContact } from '../physics/meleeCombat';
 
 const BAR_RADIUS = 0.047;
 const STAGE_Y = 0.35;
+const _sawWorldMat = new THREE.Matrix4().makeTranslation(0, STAGE_Y, 0);
+const _blockDummyMat = new THREE.Matrix4();
+const _blockPos = new THREE.Vector3();
+const _blockQuat = new THREE.Quaternion();
+const _unitScale = new THREE.Vector3(1, 1, 1);
 type BodyRef = React.RefObject<RapierRigidBody | null>;
 
 function ChainJoint({ bodyA, bodyB, length }: { bodyA: BodyRef; bodyB: BodyRef; length: number }) {
@@ -27,10 +33,28 @@ function ChainJoint({ bodyA, bodyB, length }: { bodyA: BodyRef; bodyB: BodyRef; 
   return null;
 }
 
-function ChainDrive({ bodies, straightLength, centerY }: { bodies: BodyRef[]; straightLength: number; centerY: number }) {
+function ChainDrive({
+  bodies,
+  blockRefs,
+  blockHalfExtents,
+  straightLength,
+  centerY,
+  localCenterY,
+}: {
+  bodies: BodyRef[];
+  blockRefs: BodyRef[];
+  blockHalfExtents: readonly [number, number, number][];
+  straightLength: number;
+  centerY: number;
+  localCenterY: number;
+}) {
   const throttle = useMeleeStore((state) => state.throttle);
   const telemetryStep = useRef(0);
-  useBeforePhysicsStep(() => {
+  const hitsRef = useRef(0);
+  const damageRef = useRef(0);
+  const phaseRef = useRef(0);
+  useBeforePhysicsStep((world) => {
+    const dt = Math.max(world.timestep || 1 / 60, 1e-4);
     let averageY = 0;
     let averageZ = 0;
     let speedTotal = 0;
@@ -58,19 +82,75 @@ function ChainDrive({ bodies, straightLength, centerY }: { bodies: BodyRef[]; st
       count++;
     }
     if (!count) return;
+    const meanSpeed = speedTotal / count;
+    phaseRef.current += meanSpeed * dt;
+
+    for (let bIdx = 0; bIdx < blockRefs.length; bIdx++) {
+      const blockBody = blockRefs[bIdx]?.current;
+      const half = blockHalfExtents[bIdx];
+      if (!blockBody || !half) continue;
+      const t = blockBody.translation();
+      const r = blockBody.rotation();
+      _blockPos.set(t.x, t.y, t.z);
+      _blockQuat.set(r.x, r.y, r.z, r.w);
+      _blockDummyMat.compose(_blockPos, _blockQuat, _unitScale);
+      const contact = stepChainsawContact({
+        weaponWorldMatrix: _sawWorldMat,
+        barCenterLocalY: localCenterY,
+        barStraightLength: straightLength,
+        barRadius: BAR_RADIUS,
+        linkCount: count,
+        chainPhaseM: phaseRef.current,
+        chainSpeedMps: meanSpeed,
+        dt,
+        dummyWorldMatrix: _blockDummyMat,
+        dummyTorsoHalfExtents: half,
+        dummyTorsoCenterLocal: [0, 0, 0],
+        dummyPostRadius: 0.001,
+        dummyPostHeight: 0.001,
+      });
+      if (contact.hit && contact.normalWorld) {
+        hitsRef.current += 1;
+        damageRef.current += contact.damage;
+        const impScale = Math.min(0.18, contact.impulseNs * 0.035);
+        blockBody.applyImpulse(
+          {
+            x: -contact.normalWorld.x * impScale,
+            y: Math.max(0.015, -contact.normalWorld.y * impScale + 0.025 * throttle),
+            z: -contact.normalWorld.z * impScale,
+          },
+          true
+        );
+      }
+    }
+
     telemetryStep.current++;
     if (telemetryStep.current % 15 === 0) {
       useMeleeStore.getState().setPhysicsTelemetry({
-        speed: speedTotal / count,
+        speed: meanSpeed,
         center: [0, averageY / count, averageZ / count],
         links: count,
+        hits: hitsRef.current,
+        damage: damageRef.current,
       });
     }
   });
   return null;
 }
 
-function JointedChain({ straightLength, centerY }: { straightLength: number; centerY: number }) {
+function JointedChain({
+  straightLength,
+  centerY,
+  localCenterY,
+  blockRefs,
+  blockHalfExtents,
+}: {
+  straightLength: number;
+  centerY: number;
+  localCenterY: number;
+  blockRefs: BodyRef[];
+  blockHalfExtents: readonly [number, number, number][];
+}) {
   const linkCount = useMeleeStore((state) => state.params.chainsawLinks);
   const samples = useMemo(() => sampleChainPath(linkCount, straightLength, BAR_RADIUS), [linkCount, straightLength]);
   const bodies = useMemo(() => samples.map(() => createRef<RapierRigidBody>()), [samples]);
@@ -108,21 +188,29 @@ function JointedChain({ straightLength, centerY }: { straightLength: number; cen
         const length = Math.hypot(...next.position.map((value, axis) => value - sample.position[axis]));
         return <ChainJoint key={`joint-${index}`} bodyA={bodies[index]} bodyB={bodies[(index + 1) % samples.length]} length={length} />;
       })}
-      <ChainDrive bodies={bodies} straightLength={straightLength} centerY={centerY} />
+      <ChainDrive
+        bodies={bodies}
+        blockRefs={blockRefs}
+        blockHalfExtents={blockHalfExtents}
+        straightLength={straightLength}
+        centerY={centerY}
+        localCenterY={localCenterY}
+      />
     </>
   );
 }
 
-function TestBlocks() {
-  const blocks = useMemo(() => [
-    { position: [0.02, 1.35, 0.25] as [number, number, number], size: [0.09, 0.09, 0.09] as [number, number, number], color: '#d59a27' },
-    { position: [-0.03, 1.48, 0.34] as [number, number, number], size: [0.07, 0.12, 0.07] as [number, number, number], color: '#22d3ee' },
-    { position: [0.04, 1.28, -0.23] as [number, number, number], size: [0.11, 0.07, 0.08] as [number, number, number], color: '#94a3b8' },
-    { position: [0.28, 0.15, 0.18] as [number, number, number], size: [0.12, 0.12, 0.12] as [number, number, number], color: '#475569' },
-  ], []);
+const YARD_BLOCKS = [
+  { position: [0.0, 1.32, 0.06] as [number, number, number], size: [0.09, 0.09, 0.09] as [number, number, number], color: '#d59a27' },
+  { position: [-0.02, 1.48, -0.05] as [number, number, number], size: [0.07, 0.12, 0.07] as [number, number, number], color: '#22d3ee' },
+  { position: [0.04, 1.28, -0.23] as [number, number, number], size: [0.11, 0.07, 0.08] as [number, number, number], color: '#94a3b8' },
+  { position: [0.28, 0.15, 0.18] as [number, number, number], size: [0.12, 0.12, 0.12] as [number, number, number], color: '#475569' },
+] as const;
+
+function TestBlocks({ blockRefs }: { blockRefs: BodyRef[] }) {
   return (
     <>
-      {blocks.map((block, index) => <RigidBody key={index} colliders="cuboid" position={block.position} rotation={[0.1 * index, 0.2 * index, 0.08 * index]} linearDamping={0.2} angularDamping={0.25}>
+      {YARD_BLOCKS.map((block, index) => <RigidBody key={index} ref={blockRefs[index]} colliders="cuboid" position={block.position} rotation={[0.1 * index, 0.2 * index, 0.08 * index]} linearDamping={0.2} angularDamping={0.25}>
         <mesh castShadow receiveShadow>
           <boxGeometry args={block.size} />
           <meshStandardMaterial color={block.color} roughness={0.65} metalness={0.12} flatShading />
@@ -142,6 +230,11 @@ export function ChainsawPhysicsYard() {
   const barBase = bladeBase + 0.12;
   const localCenterY = barBase + barLength * 0.5;
   const centerY = STAGE_Y + localCenterY;
+  const blockRefs = useMemo(() => YARD_BLOCKS.map(() => createRef<RapierRigidBody>()), []);
+  const blockHalfExtents = useMemo(
+    () => YARD_BLOCKS.map((b) => [b.size[0] * 0.5, b.size[1] * 0.5, b.size[2] * 0.5] as [number, number, number]),
+    []
+  );
   const model = useMemo(() => {
     const built = buildMeleeWeapon(params, primaryHand, offHand);
     const chain = built.getObjectByName('Chain_Links');
@@ -165,8 +258,14 @@ export function ChainsawPhysicsYard() {
         <CuboidCollider args={[0.013, barLength * 0.5, 0.034]} position={[0, localCenterY, 0]} friction={0.25} />
       </RigidBody>
 
-      <JointedChain straightLength={barLength} centerY={centerY} />
-      <TestBlocks />
+      <JointedChain
+        straightLength={barLength}
+        centerY={centerY}
+        localCenterY={localCenterY}
+        blockRefs={blockRefs}
+        blockHalfExtents={blockHalfExtents}
+      />
+      <TestBlocks blockRefs={blockRefs} />
 
       <RigidBody type="fixed" colliders={false} position={[0, -0.28, 0]}>
         <CuboidCollider args={[1.5, 0.04, 1.5]} friction={0.75} restitution={0.08} />

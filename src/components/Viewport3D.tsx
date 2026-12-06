@@ -5,6 +5,15 @@ import { Bvh, Grid, OrbitControls } from '@react-three/drei';
 import { easing } from 'maath';
 import { useMeleeStore } from '../store/useMeleeStore';
 import { getWeaponFrame } from '../cad/frame';
+import {
+  extractBladeSegmentLocal,
+  getMeleeSwingWindow,
+  getWeaponSwingDuration,
+  isWithinMeleeSwingWindow,
+  stepChainsawContact,
+  stepMeleeSwingContact,
+  type BladeSegmentLocal,
+} from '../physics/meleeCombat';
 import { KolmoWeaponMesh } from './KolmoWeaponMesh';
 import { GlbWeaponMesh } from './GlbWeaponMesh';
 import { GripRigOverlay } from './GripRigOverlay';
@@ -57,14 +66,38 @@ function CameraRig({
 
 const _swingTargetRot = new THREE.Euler();
 const _swingTargetPos = new THREE.Vector3();
+const _prevBaseW = new THREE.Vector3();
+const _prevTipW = new THREE.Vector3();
+const _currBaseW = new THREE.Vector3();
+const _currTipW = new THREE.Vector3();
 
-function WeaponStage({ exportGroupRef }: { exportGroupRef: React.RefObject<THREE.Group | null> }) {
+function WeaponStage({
+  exportGroupRef,
+  impactDomRef,
+}: {
+  exportGroupRef: React.RefObject<THREE.Group | null>;
+  impactDomRef: React.RefObject<HTMLDivElement | null>;
+}) {
   const sourceMode = useMeleeStore((s) => s.sourceMode);
+  const params = useMeleeStore((s) => s.params);
+  const glbScene = useMeleeStore((s) => s.glbScene);
   const showRangeDummy = useMeleeStore((s) => s.showRangeDummy);
   const stageRef = useRef<THREE.Group>(null);
   const swingPivotRef = useRef<THREE.Group>(null);
   const dummyPivotRef = useRef<THREE.Group>(null);
   const dummyCoreMatRef = useRef<THREE.MeshStandardMaterial>(null);
+
+  const bladeSegRef = useRef<BladeSegmentLocal>({
+    baseLocal: new THREE.Vector3(0, 0.1, 0),
+    tipLocal: new THREE.Vector3(0, 0.7, 0),
+    bladeLengthM: 0.6,
+    estimatedMassKg: 1.1,
+  });
+
+  useEffect(() => {
+    if (!exportGroupRef.current) return;
+    bladeSegRef.current = extractBladeSegmentLocal(exportGroupRef.current);
+  }, [exportGroupRef, sourceMode, params, glbScene]);
 
   const lastSwingSeqRef = useRef(0);
   const swingActiveRef = useRef(false);
@@ -73,6 +106,7 @@ function WeaponStage({ exportGroupRef }: { exportGroupRef: React.RefObject<THREE
   const hitstopRef = useRef(0);
   const dummyTiltRef = useRef(0);
   const dummyFlashRef = useRef(0);
+  const chainPhaseRef = useRef(0);
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
@@ -87,33 +121,44 @@ function WeaponStage({ exportGroupRef }: { exportGroupRef: React.RefObject<THREE
       swingActiveRef.current = true;
       swingClockRef.current = 0;
       swingHitFiredRef.current = false;
+      if (exportGroupRef.current) {
+        bladeSegRef.current = extractBladeSegmentLocal(exportGroupRef.current);
+      }
+      if (impactDomRef.current) {
+        impactDomRef.current.textContent = 'Sweeping blade...';
+      }
     }
 
     if (hitstopRef.current > 0) {
       hitstopRef.current = Math.max(0, hitstopRef.current - dt);
     } else if (swingPivotRef.current) {
+      swingPivotRef.current.updateMatrixWorld(true);
+      const bladeSource = exportGroupRef.current ?? swingPivotRef.current;
+      const seg = bladeSegRef.current;
+      _prevBaseW.copy(seg.baseLocal).applyMatrix4(bladeSource.matrixWorld);
+      _prevTipW.copy(seg.tipLocal).applyMatrix4(bladeSource.matrixWorld);
+
+      const animDuration = getWeaponSwingDuration(state.params.kind, state.handedness);
+      const swingWin = getMeleeSwingWindow(animDuration);
       let smoothTime = 0.09;
       if (swingActiveRef.current) {
         swingClockRef.current += dt;
         const t = swingClockRef.current;
-        if (t < 0.14) {
-          _swingTargetRot.set(-0.55, 0.35, 0.45);
-          _swingTargetPos.set(-0.08, 0.08, -0.1);
-          smoothTime = 0.055;
-        } else if (t < 0.38) {
-          _swingTargetRot.set(1.18, -0.32, -0.68);
-          _swingTargetPos.set(0.04, -0.02, 0.24);
-          smoothTime = 0.038;
-          if (t >= 0.22 && state.showRangeDummy && !swingHitFiredRef.current) {
-            swingHitFiredRef.current = true;
-            hitstopRef.current = 0.065;
-            dummyTiltRef.current = 0.46;
-            dummyFlashRef.current = 1.0;
-          }
+        if (t < swingWin.startSec) {
+          _swingTargetRot.set(-0.45, 0.18, 0.22);
+          _swingTargetPos.set(-0.04, 0.05, -0.05);
+          smoothTime = 0.055 * animDuration;
+        } else if (t < swingWin.endSec) {
+          _swingTargetRot.set(1.18, -0.1, -0.12);
+          _swingTargetPos.set(0.0, 0.02, 0.04);
+          smoothTime = 0.038 * animDuration;
         } else {
           swingActiveRef.current = false;
           _swingTargetRot.set(0, 0, 0);
           _swingTargetPos.set(0, 0, 0);
+          if (!swingHitFiredRef.current && impactDomRef.current && state.showRangeDummy) {
+            impactDomRef.current.textContent = 'Out of range (no contact)';
+          }
         }
       } else if (state.previewAction === 'parry') {
         _swingTargetRot.set(0.32, 0.46, -0.76);
@@ -127,6 +172,74 @@ function WeaponStage({ exportGroupRef }: { exportGroupRef: React.RefObject<THREE
 
       easing.dampE(swingPivotRef.current.rotation, _swingTargetRot, smoothTime, dt);
       easing.damp3(swingPivotRef.current.position, _swingTargetPos, smoothTime, dt);
+
+      if (
+        swingActiveRef.current &&
+        isWithinMeleeSwingWindow(swingClockRef.current, animDuration) &&
+        !swingHitFiredRef.current &&
+        state.showRangeDummy &&
+        dummyPivotRef.current
+      ) {
+        swingPivotRef.current.updateMatrixWorld(true);
+        dummyPivotRef.current.updateMatrixWorld(true);
+
+        if (state.params.kind === 'chainsaw') {
+          const chainSpeed = Math.max(6.5, state.throttle * 12);
+          chainPhaseRef.current += chainSpeed * dt;
+          const barLen = THREE.MathUtils.clamp(state.params.bladeLength, 0.3, 1.0);
+          const barCenterY = state.params.gripLength * 0.5 + 0.12 + barLen * 0.5;
+          const sawHit = stepChainsawContact({
+            weaponWorldMatrix: bladeSource.matrixWorld,
+            barCenterLocalY: barCenterY,
+            barStraightLength: barLen,
+            linkCount: state.params.chainsawLinks,
+            chainPhaseM: chainPhaseRef.current,
+            chainSpeedMps: chainSpeed,
+            dt,
+            dummyWorldMatrix: dummyPivotRef.current.matrixWorld,
+            dummyTorsoHalfExtents: [0.1, 0.17, 0.055],
+            dummyTorsoCenterLocal: [0, 0.52, 0],
+            dummyPostRadius: 0.03,
+            dummyPostHeight: 0.44,
+          });
+          if (sawHit.hit) {
+            swingHitFiredRef.current = true;
+            hitstopRef.current = 0.05;
+            dummyTiltRef.current = THREE.MathUtils.clamp(sawHit.signedTiltTorque * 0.22, -0.68, 0.68);
+            dummyFlashRef.current = 1.0;
+            if (impactDomRef.current) {
+              impactDomRef.current.textContent = `SAW ${sawHit.hitPart} · ${sawHit.chainSpeedMps.toFixed(1)} m/s · ${sawHit.damage.toFixed(1)} dmg`;
+            }
+          }
+        } else {
+          _currBaseW.copy(seg.baseLocal).applyMatrix4(bladeSource.matrixWorld);
+          _currTipW.copy(seg.tipLocal).applyMatrix4(bladeSource.matrixWorld);
+
+          const contact = stepMeleeSwingContact({
+            prevBase: _prevBaseW,
+            prevTip: _prevTipW,
+            currBase: _currBaseW,
+            currTip: _currTipW,
+            dt,
+            dummyWorldMatrix: dummyPivotRef.current.matrixWorld,
+            dummyTorsoHalfExtents: [0.1, 0.17, 0.055],
+            dummyTorsoCenterLocal: [0, 0.52, 0],
+            dummyPostRadius: 0.03,
+            dummyPostHeight: 0.44,
+            weaponMassKg: seg.estimatedMassKg,
+          });
+
+          if (contact.hit) {
+            swingHitFiredRef.current = true;
+            hitstopRef.current = 0.065;
+            dummyTiltRef.current = THREE.MathUtils.clamp(contact.signedTiltTorque * 0.22, -0.68, 0.68);
+            dummyFlashRef.current = 1.0;
+            if (impactDomRef.current) {
+              impactDomRef.current.textContent = `HIT ${contact.hitPart} · ${contact.tipSpeedMps.toFixed(1)} m/s · ${contact.impulseNs.toFixed(1)} N·s`;
+            }
+          }
+        }
+      }
     }
 
     easing.damp(dummyTiltRef, 'current', 0, 0.16, dt);
@@ -187,59 +300,68 @@ export function Viewport3D({ exportGroupRef }: { exportGroupRef: React.RefObject
   const physicsActive = useMeleeStore((s) => s.params.kind === 'chainsaw' && s.workspaceMode === 'physics');
   const physicsResetKey = useMeleeStore((s) => s.physicsResetKey);
   const orbitDraggingRef = useRef(false);
+  const impactDomRef = useRef<HTMLDivElement>(null);
 
   return (
-    <Canvas
-      shadows
-      dpr={[1, 2]}
-      camera={{ position: [1.05, 0.6, 1.35], fov: 42, near: 0.01, far: 50 }}
-      onPointerMissed={() => setActiveGizmo('none')}
-      className="h-full w-full bg-zinc-950"
-    >
-      <color attach="background" args={['#050810']} />
+    <div className="relative h-full w-full">
+      <div
+        ref={impactDomRef}
+        className="pointer-events-none absolute right-3 top-3 z-10 rounded border border-slate-800/90 bg-[#0c1220]/90 px-2.5 py-1 font-mono text-[10px] text-cyan-300 shadow-lg"
+      >
+        Swept blade ready
+      </div>
+      <Canvas
+        shadows
+        dpr={[1, 2]}
+        camera={{ position: [1.05, 0.6, 1.35], fov: 42, near: 0.01, far: 50 }}
+        onPointerMissed={() => setActiveGizmo('none')}
+        className="h-full w-full bg-zinc-950"
+      >
+        <color attach="background" args={['#050810']} />
 
-      {/* Crisp 3-point studio lighting */}
-      <ambientLight intensity={0.85} />
-      <hemisphereLight args={['#dbeafe', '#334155', 0.75]} />
-      <directionalLight position={[2.5, 4, 2.5]} intensity={2.2} castShadow />
-      <directionalLight position={[-2.5, 1.5, -2]} intensity={0.75} color="#a5b4fc" />
-      <directionalLight position={[0, -2, 2]} intensity={0.45} color="#fde68a" />
+        {/* Crisp 3-point studio lighting */}
+        <ambientLight intensity={0.85} />
+        <hemisphereLight args={['#dbeafe', '#334155', 0.75]} />
+        <directionalLight position={[2.5, 4, 2.5]} intensity={2.2} castShadow />
+        <directionalLight position={[-2.5, 1.5, -2]} intensity={0.75} color="#a5b4fc" />
+        <directionalLight position={[0, -2, 2]} intensity={0.45} color="#fde68a" />
 
-      {physicsActive ? (
-        <Suspense fallback={null}>
-          <ChainsawPhysicsYard key={physicsResetKey} />
-        </Suspense>
-      ) : (
-        <WeaponStage exportGroupRef={exportGroupRef} />
-      )}
+        {physicsActive ? (
+          <Suspense fallback={null}>
+            <ChainsawPhysicsYard key={physicsResetKey} />
+          </Suspense>
+        ) : (
+          <WeaponStage exportGroupRef={exportGroupRef} impactDomRef={impactDomRef} />
+        )}
 
-      {!physicsActive && showGrid && (
-        <Grid
-          position={[0, -0.25, 0]}
-          args={[4, 4]}
-          cellSize={0.1}
-          cellThickness={0.6}
-          cellColor="#1a2540"
-          sectionSize={0.5}
-          sectionThickness={1}
-          sectionColor="#273b5a"
-          fadeDistance={6}
+        {!physicsActive && showGrid && (
+          <Grid
+            position={[0, -0.25, 0]}
+            args={[4, 4]}
+            cellSize={0.1}
+            cellThickness={0.6}
+            cellColor="#1a2540"
+            sectionSize={0.5}
+            sectionThickness={1}
+            sectionColor="#273b5a"
+            fadeDistance={6}
+          />
+        )}
+
+        {!physicsActive && showAxes && <axesHelper args={[0.35]} />}
+
+        <OrbitControls
+          makeDefault
+          target={physicsActive ? [0, 0.55, 0] : [0, 0.25, 0]}
+          onStart={() => {
+            orbitDraggingRef.current = true;
+          }}
+          onEnd={() => {
+            orbitDraggingRef.current = false;
+          }}
         />
-      )}
-
-      {!physicsActive && showAxes && <axesHelper args={[0.35]} />}
-
-      <OrbitControls
-        makeDefault
-        target={physicsActive ? [0, 0.55, 0] : [0, 0.25, 0]}
-        onStart={() => {
-          orbitDraggingRef.current = true;
-        }}
-        onEnd={() => {
-          orbitDraggingRef.current = false;
-        }}
-      />
-      <CameraRig physicsActive={physicsActive} orbitDraggingRef={orbitDraggingRef} />
-    </Canvas>
+        <CameraRig physicsActive={physicsActive} orbitDraggingRef={orbitDraggingRef} />
+      </Canvas>
+    </div>
   );
 }

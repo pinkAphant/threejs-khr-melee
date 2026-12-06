@@ -23,7 +23,7 @@ import {
 import { MELEE_PRESETS, useMeleeStore } from '../store/useMeleeStore';
 import type { ActiveGizmoTarget, FingerPoints, MeleeManifest } from '../types/melee';
 import { disposeObjectTree } from '../cad/geometryUtils';
-import { buildMeleeWeapon } from '../cad/buildMeleeWeapon';
+import { buildMeleeWeapon, exportMeleeKhrGlb } from '../cad/buildMeleeWeapon';
 import {
   enumerateMeshes,
   restoreOriginalScene,
@@ -113,7 +113,7 @@ export function ControlPanel({ exportGroupRef }: { exportGroupRef: React.RefObje
     store.setNotice('Grip manifest downloaded.');
   };
 
-  const handleExportGlb = () => {
+  const handleExportGlb = async () => {
     const restPose = store.params.kind === 'chainsaw' && store.workspaceMode === 'physics'
       ? buildMeleeWeapon(store.params, store.primaryHand, store.offHand)
       : null;
@@ -122,20 +122,24 @@ export function ControlPanel({ exportGroupRef }: { exportGroupRef: React.RefObje
       store.setNotice('Nothing is ready to export yet.');
       return;
     }
-    target.userData.khrMelee = buildManifest();
-    new GLTFExporter().parse(
-      target,
-      (result) => {
-        download(new Blob([result as ArrayBuffer], { type: 'model/gltf-binary' }), `${safeFilename(store.weaponName)}.glb`);
-        store.setNotice(restPose ? 'Rest-pose GLB exported independently of the physics world.' : 'GLB with named palm and finger sockets downloaded.');
-        if (restPose) disposeObjectTree(restPose);
-      },
-      (error) => {
-        store.setNotice(`GLB export failed: ${error instanceof Error ? error.message : String(error)}`);
-        if (restPose) disposeObjectTree(restPose);
-      },
-      { binary: true, onlyVisible: true },
-    );
+    const manifest = buildManifest();
+    target.userData.khrMelee = manifest;
+    try {
+      if (store.sourceMode === 'kolmo') {
+        const khrRoot = restPose ?? (target.children[0] ?? target);
+        const buffer = await exportMeleeKhrGlb(khrRoot, store.params, manifest);
+        download(new Blob([buffer], { type: 'model/gltf-binary' }), `${safeFilename(store.weaponName)}.glb`);
+        store.setNotice(restPose ? 'Rest-pose KHR physics GLB exported independently of the physics world.' : 'KHR physics GLB with named palm and finger sockets downloaded.');
+        return;
+      }
+      const result = await new GLTFExporter().parseAsync(target, { binary: true, onlyVisible: true });
+      download(new Blob([result as ArrayBuffer], { type: 'model/gltf-binary' }), `${safeFilename(store.weaponName)}.glb`);
+      store.setNotice('GLB with named palm and finger sockets downloaded.');
+    } catch (error) {
+      store.setNotice(`GLB export failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (restPose) disposeObjectTree(restPose);
+    }
   };
 
   const importFile = async (file: File) => {
@@ -282,7 +286,7 @@ export function ControlPanel({ exportGroupRef }: { exportGroupRef: React.RefObje
               </div>
               {store.workspaceMode === 'physics' && <div className="space-y-3 border-l border-cyan-300/40 pl-3">
                 <p className="text-[10px] leading-relaxed text-cyan-100">Dynamic rigid links + revolute joints + velocity-servo drive and radial guide damping. Loose blocks collide with the chain and fixed guide bar.</p>
-                <output data-testid="chain-telemetry" className="block font-mono text-[10px] tabular-nums text-cyan-300">{store.physicsTelemetry.links} links · {store.physicsTelemetry.speed.toFixed(2)} m/s · Y {store.physicsTelemetry.center[1].toFixed(2)} · Z {store.physicsTelemetry.center[2].toFixed(2)}</output>
+                <output data-testid="chain-telemetry" className="block font-mono text-[10px] tabular-nums text-cyan-300">{store.physicsTelemetry.links} links · {store.physicsTelemetry.speed.toFixed(2)} m/s · {store.physicsTelemetry.hits ?? 0} cuts · {(store.physicsTelemetry.damage ?? 0).toFixed(1)} dmg</output>
                 <Slider label="Chain throttle" value={store.throttle} min={0} max={1} step={0.05} unit="power" onChange={store.setThrottle} />
                 <div className="grid grid-cols-2 gap-2">
                   <button onClick={store.togglePhysicsPaused} className="flex min-h-9 items-center justify-center gap-1.5 rounded bg-cyan-300 px-2 py-1.5 font-bold text-slate-950 hover:bg-cyan-200">{store.physicsPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}{store.physicsPaused ? 'Resume' : 'Pause'}</button>

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { FingerPoints, HandGrip, KolmoParams } from '../types/melee';
+import { ensureHeadlessFileReader, exportKhrGlb, type KhrExportNodeSpec } from '@khr3/core';
+import type { FingerPoints, HandGrip, KolmoParams, MeleeManifest } from '../types/melee';
 import { buildBladeGeometry, buildSpearheadGeometry } from './kolmoMelee';
 import {
   buildRingSweepGeometry,
@@ -11,6 +12,19 @@ import {
 } from './geometryUtils';
 
 export { countObjectTriangles } from './geometryUtils';
+
+export const MELEE_FINGER_SOCKET_NAMES = [
+  'IK_Thumb_Primary',
+  'IK_Index_Primary',
+  'IK_Middle_Primary',
+  'IK_Ring_Primary',
+  'IK_Pinky_Primary',
+  'IK_Thumb_Secondary',
+  'IK_Index_Secondary',
+  'IK_Middle_Secondary',
+  'IK_Ring_Secondary',
+  'IK_Pinky_Secondary',
+] as const;
 
 interface WeaponMaterials {
   steel: THREE.MeshStandardMaterial;
@@ -483,4 +497,55 @@ export function buildMeleeWeapon(p: KolmoParams, primaryHand: HandGrip, offHand:
   addHandSockets(root, 'Secondary', offHand);
   root.userData.khrMelee.triangles = countObjectTriangles(root);
   return root;
+}
+
+/**
+ * Exports a built melee weapon group to a binary `.glb` carrying `KHR_physics_rigid_bodies`
+ * + `KHR_implicit_shapes` and canonical `Socket_*` / `IK_*` hand sockets.
+ */
+export async function exportMeleeKhrGlb(
+  root: THREE.Object3D,
+  params: KolmoParams,
+  manifest?: MeleeManifest,
+): Promise<ArrayBuffer> {
+  ensureHeadlessFileReader();
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const size = new THREE.Vector3(0.08, 0.4, 0.08);
+  const center = new THREE.Vector3(0, 0.2, 0);
+  if (!box.isEmpty()) {
+    box.getSize(size);
+    box.getCenter(center);
+  }
+  const nodeName = root.name || `KHR_Melee_${params.kind}`;
+  if (!root.name) root.name = nodeName;
+  const spec: KhrExportNodeSpec = {
+    nodeName,
+    motion: {
+      isKinematic: false,
+      mass: Number(THREE.MathUtils.clamp(0.45 + size.y * 0.95, 0.35, 4.0).toFixed(3)),
+      centerOfMass: [
+        Number(center.x.toFixed(4)),
+        Number(center.y.toFixed(4)),
+        Number(center.z.toFixed(4)),
+      ],
+    },
+    collider: {
+      shape: {
+        type: 'box',
+        size: [
+          Math.max(0.02, Number(size.x.toFixed(4))),
+          Math.max(0.05, Number(size.y.toFixed(4))),
+          Math.max(0.02, Number(size.z.toFixed(4))),
+        ],
+      },
+      friction: 0.65,
+      restitution: 0.15,
+    },
+    extras: {
+      weaponRole: 'melee_root',
+      ...(manifest ? { khrMelee: manifest } : {}),
+    },
+  };
+  return exportKhrGlb(root, [spec], manifest ? { khrMelee: manifest } : undefined);
 }

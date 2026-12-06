@@ -8,7 +8,8 @@
     "dev": "vite --port=3002 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "node --import tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.19.2",
