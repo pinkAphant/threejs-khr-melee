@@ -206,6 +206,9 @@ export function ControlPanel({ exportGroupRef }: { exportGroupRef: React.RefObje
           <button title="Toggle wireframe" aria-label="Toggle wireframe" onClick={() => store.toggleFlag('showWireframe')} className={`rounded px-2 py-1 text-[10px] font-bold ${store.showWireframe ? 'bg-amber-400/15 text-amber-300' : 'text-slate-500 hover:text-slate-200'}`}>WIRE</button>
           <button title="Toggle turntable" aria-label="Toggle turntable" onClick={() => store.toggleFlag('turntable')} className={`rounded px-2 py-1 ${store.turntable ? 'bg-amber-400/15 text-amber-300' : 'text-slate-500 hover:text-slate-200'}`}><RotateCw className="h-3.5 w-3.5" /></button>
         </div>
+        {store.siBoundsMessage && (
+          <div className="mt-1.5 font-mono text-[9px] text-cyan-300/90">{store.siBoundsMessage}</div>
+        )}
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-3">
@@ -213,6 +216,15 @@ export function ControlPanel({ exportGroupRef }: { exportGroupRef: React.RefObje
           <button onClick={() => store.setSourceMode('kolmo')} className={`flex min-h-9 items-center justify-center gap-1.5 rounded border px-2 py-1.5 font-semibold transition-colors ${store.sourceMode === 'kolmo' ? 'border-amber-400 bg-amber-400/15 text-amber-300' : 'border-slate-700 bg-slate-900/60 text-slate-400 hover:border-slate-500'}`}><Wrench className="h-3.5 w-3.5" /> Kolmo CAD</button>
           <button onClick={() => store.setSourceMode('glb')} className={`flex min-h-9 items-center justify-center gap-1.5 rounded border px-2 py-1.5 font-semibold transition-colors ${store.sourceMode === 'glb' ? 'border-amber-400 bg-amber-400/15 text-amber-300' : 'border-slate-700 bg-slate-900/60 text-slate-400 hover:border-slate-500'}`}><Upload className="h-3.5 w-3.5" /> Import GLB</button>
         </div>
+
+        {store.workspaceMode === 'cad' && (
+          <div className="grid grid-cols-4 gap-1 rounded border border-slate-800 bg-[#050810]/70 p-1">
+            <button onClick={() => store.triggerSwing()} className="min-h-8 rounded bg-amber-400 px-2 py-1 text-[10px] font-bold text-slate-950 hover:bg-amber-300">Swing</button>
+            <button onClick={() => store.setPreviewAction(store.previewAction === 'parry' ? 'idle' : 'parry')} className={`min-h-8 rounded px-2 py-1 text-[10px] font-bold ${store.previewAction === 'parry' ? 'bg-cyan-300 text-slate-950' : 'bg-slate-800 text-slate-300 hover:text-white'}`}>Parry</button>
+            <button onClick={() => store.setPreviewAction('idle')} className={`min-h-8 rounded px-2 py-1 text-[10px] font-bold ${store.previewAction === 'idle' ? 'bg-slate-700 text-white' : 'bg-slate-800 text-slate-400'}`}>Rest</button>
+            <button onClick={() => store.toggleRangeDummy()} className={`min-h-8 rounded px-2 py-1 text-[10px] font-bold ${store.showRangeDummy ? 'bg-cyan-400/20 text-cyan-300' : 'bg-slate-800 text-slate-500'}`}>Dummy</button>
+          </div>
+        )}
 
         <div className="flex items-center justify-between rounded border border-slate-800 bg-[#050810]/70 px-2.5 py-1.5">
           <span className="flex items-center gap-1.5 text-slate-400"><Hand className="h-3.5 w-3.5 text-amber-400" /> Hold mode</span>

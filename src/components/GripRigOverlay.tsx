@@ -69,6 +69,8 @@ function GripBoneLines({ hand, color }: { hand: HandGrip; color: string }) {
 
 export function GripRigOverlay() {
   const handedness = useMeleeStore((s) => s.handedness);
+  const params = useMeleeStore((s) => s.params);
+  const sourceMode = useMeleeStore((s) => s.sourceMode);
   const primaryHand = useMeleeStore((s) => s.primaryHand);
   const offHand = useMeleeStore((s) => s.offHand);
   const activeGizmo = useMeleeStore((s) => s.activeGizmo);
@@ -76,10 +78,46 @@ export function GripRigOverlay() {
   const setPalmPos = useMeleeStore((s) => s.setPalmPos);
   const setFingerPos = useMeleeStore((s) => s.setFingerPos);
 
+  const guardY = params.gripLength * 0.5;
+  const bladeSocketY = guardY + (params.guardStyle === 'none' ? 0.008 : params.guardHeight);
+  const pommelY = -params.gripLength * 0.5;
+
   return (
     <group name="khr_melee_grip_rig">
       <GripBoneLines hand={primaryHand} color="#fbbf24" />
       {handedness === '2H' && <GripBoneLines hand={offHand} color="#22d3ee" />}
+
+      {/* #38bdf8 0.20-opacity ghost socket snap previews on modular sockets */}
+      {sourceMode === 'kolmo' && (
+        <group name="khr_melee_socket_previews">
+          <mesh position={[0, guardY, 0]} rotation={[Math.PI / 2, 0, 0]} name="Ghost_Socket_Guard">
+            <torusGeometry args={[params.gripRadius * 1.45, 0.0035, 6, 16]} />
+            <meshBasicMaterial color="#38bdf8" transparent opacity={0.2} depthWrite={false} />
+          </mesh>
+          {params.guardStyle === 'none' && (
+            <mesh position={[0, guardY + params.guardHeight * 0.5, 0]} name="Ghost_Vacant_Guard">
+              <boxGeometry args={[params.guardDepth, params.guardHeight, params.guardWidth]} />
+              <meshBasicMaterial color="#38bdf8" transparent opacity={0.2} depthWrite={false} />
+            </mesh>
+          )}
+          <mesh position={[0, bladeSocketY, 0]} rotation={[Math.PI / 2, 0, 0]} name="Ghost_Socket_Blade">
+            <torusGeometry args={[params.gripRadius * 1.35, 0.003, 6, 16]} />
+            <meshBasicMaterial color="#38bdf8" transparent opacity={0.2} depthWrite={false} />
+          </mesh>
+          {params.pommelStyle === 'none' && (
+            <mesh position={[0, pommelY - params.pommelSize * 0.3, 0]} name="Ghost_Vacant_Pommel">
+              <cylinderGeometry args={[params.pommelSize, params.pommelSize * 0.85, params.pommelSize * 0.6, 10]} />
+              <meshBasicMaterial color="#38bdf8" transparent opacity={0.2} depthWrite={false} />
+            </mesh>
+          )}
+        </group>
+      )}
+      {handedness === '1H' && (
+        <mesh position={offHand.palm} rotation={[Math.PI / 2, 0, 0]} name="Ghost_Socket_Grip_Offhand_L">
+          <torusGeometry args={[params.gripRadius * 1.35, 0.003, 6, 16]} />
+          <meshBasicMaterial color="#38bdf8" transparent opacity={0.2} depthWrite={false} />
+        </mesh>
+      )}
 
       {/* Primary Hand Palm */}
       <GripMarker

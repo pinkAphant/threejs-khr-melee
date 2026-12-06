@@ -87,6 +87,7 @@ export interface GlbImportState {
 export type SourceMode = 'kolmo' | 'glb';
 export type Handedness = '1H' | '2H';
 export type WorkspaceMode = 'cad' | 'physics';
+export type PreviewAction = 'idle' | 'swing' | 'parry';
 export type ActiveGizmoTarget =
   | 'none'
   | 'primary_palm'

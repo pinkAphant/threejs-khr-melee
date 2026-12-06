@@ -11,6 +11,46 @@ export interface SimplifyReport {
   skipped: string[];
 }
 
+export interface MeleeSiBoundsReport {
+  passed: boolean;
+  lengthM: number;
+  sizeM: [number, number, number];
+  minM: number;
+  maxM: number;
+  message: string;
+}
+
+/**
+ * Numeric SI metre Box3 gate for melee weapons (0.15 m – 2.20 m, zero visual 1m cube).
+ */
+export function validateMeleeSiBounds(
+  root: THREE.Object3D,
+  minM = 0.15,
+  maxM = 2.2
+): MeleeSiBoundsReport {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const size = new THREE.Vector3();
+  if (!box.isEmpty()) box.getSize(size);
+  const lengthM = Number(Math.max(size.x, size.y, size.z).toFixed(4));
+  const passed = Number.isFinite(lengthM) && lengthM >= minM && lengthM <= maxM;
+  const sizeM: [number, number, number] = [
+    Number(size.x.toFixed(4)),
+    Number(size.y.toFixed(4)),
+    Number(size.z.toFixed(4)),
+  ];
+  return {
+    passed,
+    lengthM,
+    sizeM,
+    minM,
+    maxM,
+    message: passed
+      ? `SI Box3 ${sizeM.map((v) => `${v.toFixed(2)}m`).join('×')} (within ${minM.toFixed(2)}m–${maxM.toFixed(2)}m)`
+      : `SI Box3 ${lengthM.toFixed(2)}m out of ${minM.toFixed(2)}m–${maxM.toFixed(2)}m gate`,
+  };
+}
+
 export function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
   return Math.floor((geometry.index?.count ?? geometry.getAttribute('position')?.count ?? 0) / 3);
 }

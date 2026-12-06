@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import * as THREE from 'three';
 import { countObjectTriangles } from '../cad/geometryUtils';
-import { enumerateMeshes, setPartVisibility } from '../import/assetTools';
+import { enumerateMeshes, setPartVisibility, validateMeleeSiBounds } from '../import/assetTools';
 import type {
   ActiveGizmoTarget,
   FingerPoints,
@@ -9,6 +9,7 @@ import type {
   Handedness,
   HandGrip,
   KolmoParams,
+  PreviewAction,
   SourceMode,
   Vec3,
   WorkspaceMode,
@@ -245,6 +246,10 @@ interface MeleeStore {
   decimateRatio: number;
   notice: string | null;
   workspaceMode: WorkspaceMode;
+  previewAction: PreviewAction;
+  swingTriggerSeq: number;
+  showRangeDummy: boolean;
+  siBoundsMessage: string;
   physicsPaused: boolean;
   throttle: number;
   physicsResetKey: number;
@@ -268,6 +273,10 @@ interface MeleeStore {
   setDecimateRatio: (ratio: number) => void;
   setNotice: (notice: string | null) => void;
   setWorkspaceMode: (mode: WorkspaceMode) => void;
+  setPreviewAction: (action: PreviewAction) => void;
+  triggerSwing: () => void;
+  toggleRangeDummy: () => void;
+  setSiBoundsMessage: (message: string) => void;
   setThrottle: (throttle: number) => void;
   togglePhysicsPaused: () => void;
   resetPhysics: () => void;
@@ -320,6 +329,10 @@ export const useMeleeStore = create<MeleeStore>((set) => ({
   decimateRatio: 0.5,
   notice: null,
   workspaceMode: 'cad',
+  previewAction: 'idle',
+  swingTriggerSeq: 0,
+  showRangeDummy: true,
+  siBoundsMessage: '',
   physicsPaused: false,
   throttle: 0.55,
   physicsResetKey: 0,
@@ -379,21 +392,26 @@ export const useMeleeStore = create<MeleeStore>((set) => ({
   toggleFlag: (flag) => set((state) => ({ [flag]: !state[flag] })),
   setGlbScene: (glbScene, name) => {
     const parts = enumerateMeshes(glbScene);
+    const siReport = validateMeleeSiBounds(glbScene, 0.15, 2.2);
+    const normScale = !siReport.passed && siReport.lengthM > 0
+      ? Number((0.9 / siReport.lengthM).toFixed(3))
+      : 1;
     set({
       glbScene,
       sourceMode: 'glb',
       weaponName: name.replace(/\.(glb|gltf)$/i, ''),
       triangleCount: visibleTriangles(glbScene),
+      siBoundsMessage: siReport.message,
       notice: null,
       glb: {
         url: null,
         name,
         offset: [0, 0, 0],
         rotationDeg: [0, 0, 0],
-        scale: 1,
+        scale: normScale,
         parts,
         originalTriangles: countObjectTriangles(glbScene),
-        status: `${parts.length} mesh parts ready`,
+        status: `${parts.length} mesh parts · ${siReport.message}${normScale !== 1 ? ` · auto-scaled ×${normScale}` : ''}`,
         error: null,
       },
     });
@@ -417,6 +435,13 @@ export const useMeleeStore = create<MeleeStore>((set) => ({
   setDecimateRatio: (decimateRatio) => set({ decimateRatio }),
   setNotice: (notice) => set({ notice }),
   setWorkspaceMode: (workspaceMode) => set({ workspaceMode }),
+  setPreviewAction: (previewAction) => set({ previewAction }),
+  triggerSwing: () => set((state) => ({
+    previewAction: 'swing',
+    swingTriggerSeq: state.swingTriggerSeq + 1,
+  })),
+  toggleRangeDummy: () => set((state) => ({ showRangeDummy: !state.showRangeDummy })),
+  setSiBoundsMessage: (siBoundsMessage) => set({ siBoundsMessage }),
   setThrottle: (throttle) => set({ throttle: THREE.MathUtils.clamp(throttle, 0, 1) }),
   togglePhysicsPaused: () => set((state) => ({ physicsPaused: !state.physicsPaused })),
   resetPhysics: () => set((state) => ({ physicsResetKey: state.physicsResetKey + 1, physicsPaused: false })),

@@ -158,7 +158,7 @@ export function ChainsawPhysicsYard() {
   useEffect(() => () => disposeObjectTree(model), [model]);
 
   return (
-    <Physics paused={paused} gravity={[0, -9.81, 0]} timeStep={1 / 60} numSolverIterations={8}>
+    <Physics paused={paused} gravity={[0, -9.81, 0]} timeStep="vary" numSolverIterations={8}>
       <RigidBody type="fixed" colliders={false} position={[0, STAGE_Y, 0]}>
         <primitive object={model} />
         <CuboidCollider args={[0.065, 0.08, 0.095]} position={[0, bladeBase + 0.075, 0]} friction={0.65} />

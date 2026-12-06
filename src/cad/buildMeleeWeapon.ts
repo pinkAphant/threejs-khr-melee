@@ -35,7 +35,16 @@ function createMaterials(p: KolmoParams): WeaponMaterials {
   };
 }
 
-function addGrip(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials): void {
+function createSocketEmpty(name: string, y: number, socketId: string): THREE.Object3D {
+  const socket = new THREE.Object3D();
+  socket.name = name;
+  socket.position.set(0, y, 0);
+  socket.scale.set(1, 1, 1);
+  socket.userData.socketId = socketId;
+  return socket;
+}
+
+function addGrip(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials): THREE.Group {
   const group = new THREE.Group();
   group.name = 'Grip';
   const sides = THREE.MathUtils.clamp(Math.round(p.gripSides), 5, 20);
@@ -58,15 +67,40 @@ function addGrip(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials):
     rib.position.y = y;
     group.add(rib);
   }
+
+  group.add(createSocketEmpty('Socket_Guard', p.gripLength * 0.5, 'Socket_Guard'));
+  group.add(createSocketEmpty('Socket_Pommel', -p.gripLength * 0.5, 'Socket_Pommel'));
   root.add(group);
+  return group;
 }
 
 function addGuard(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials): number {
   const top = p.gripLength * 0.5;
-  if (p.guardStyle === 'none') return top;
+  const sides = THREE.MathUtils.clamp(Math.round(p.gripSides), 5, 20);
+  if (p.guardStyle === 'none') {
+    const collar = namedMesh(
+      'Guard_Tang_Collar',
+      new THREE.CylinderGeometry(p.gripRadius * 1.04, p.gripRadius * 1.12, 0.014, sides),
+      materials.darkSteel,
+    );
+    collar.position.y = top + 0.003;
+    root.add(collar);
+    root.add(createSocketEmpty('Socket_Blade', top + 0.008, 'Socket_Blade'));
+    return top + 0.008;
+  }
+
   const group = new THREE.Group();
   group.name = 'Guard';
   group.position.y = top + p.guardHeight * 0.5;
+
+  // Flush tang shoulder collar bridging Grip -> Guard with zero air-gap
+  const shoulderCollar = namedMesh(
+    'Guard_Tang_Collar',
+    new THREE.CylinderGeometry(p.gripRadius * 1.1, p.gripRadius * 1.16, 0.008, sides),
+    materials.darkSteel,
+  );
+  shoulderCollar.position.y = -p.guardHeight * 0.5 + 0.002;
+  group.add(shoulderCollar);
 
   if (p.guardStyle === 'disk') {
     group.add(namedMesh(
@@ -94,38 +128,90 @@ function addGuard(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials)
     }
   }
   root.add(group);
-  return top + p.guardHeight;
+  const bladeBase = top + p.guardHeight;
+  root.add(createSocketEmpty('Socket_Blade', bladeBase, 'Socket_Blade'));
+  return bladeBase;
 }
 
 function addPommel(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials): void {
-  if (p.pommelStyle === 'none') return;
+  const sides = THREE.MathUtils.clamp(Math.round(p.gripSides), 5, 20);
+  const gripBottom = -p.gripLength * 0.5;
+  if (p.pommelStyle === 'none') {
+    const endCap = namedMesh(
+      'Pommel_Butt_Cap',
+      new THREE.CylinderGeometry(p.gripRadius * 1.07, p.gripRadius * 0.92, 0.008, sides),
+      materials.darkSteel,
+    );
+    endCap.position.y = gripBottom - 0.003;
+    root.add(endCap);
+    return;
+  }
+
   const group = new THREE.Group();
   group.name = 'Pommel';
-  group.position.y = -p.gripLength * 0.5 - p.pommelSize * 0.55;
+  const collarH = Math.max(0.008, p.pommelSize * 0.28);
+  const collarTopR = p.gripRadius * 1.09;
+  const collarBotR = Math.max(p.gripRadius * 1.04, p.pommelSize * 0.52);
+
+  // Continuous welded tang collar bridging Grip bottom -> Pommel body (zero air-gap)
+  const collar = namedMesh(
+    'Pommel_Tang_Collar',
+    new THREE.CylinderGeometry(collarTopR, collarBotR, collarH, sides),
+    materials.darkSteel,
+  );
+  collar.position.y = gripBottom - collarH * 0.5 + 0.002;
+  group.add(collar);
+
+  const collarBottom = gripBottom - collarH + 0.002;
   let geometry: THREE.BufferGeometry;
+  let mainOffsetY = 0;
+
   if (p.pommelStyle === 'ring') {
-    geometry = new THREE.TorusGeometry(p.pommelSize * 0.68, p.pommelSize * 0.23, 5, 12);
+    const majorR = p.pommelSize * 0.68;
+    const tubeR = p.pommelSize * 0.23;
+    geometry = new THREE.TorusGeometry(majorR, tubeR, 5, 12);
     geometry.rotateY(Math.PI / 2);
+    mainOffsetY = collarBottom - (majorR + tubeR) * 0.82;
   } else if (p.pommelStyle === 'ball') {
-    geometry = new THREE.IcosahedronGeometry(p.pommelSize * 0.8, 0);
+    const ballR = p.pommelSize * 0.8;
+    geometry = new THREE.IcosahedronGeometry(ballR, 0);
+    mainOffsetY = collarBottom - ballR * 0.72;
   } else if (p.pommelStyle === 'hook') {
-    geometry = new THREE.BoxGeometry(p.gripRadius * 1.4, p.pommelSize, p.pommelSize * 1.2);
+    geometry = new THREE.BoxGeometry(p.gripRadius * 1.45, p.pommelSize, p.pommelSize * 1.2);
+    mainOffsetY = collarBottom - p.pommelSize * 0.5 + 0.002;
   } else {
-    geometry = new THREE.CylinderGeometry(p.pommelSize, p.pommelSize * 0.85, p.pommelSize * 0.6, 10);
+    const diskH = p.pommelSize * 0.6;
+    geometry = new THREE.CylinderGeometry(p.pommelSize, p.pommelSize * 0.85, diskH, 10);
+    mainOffsetY = collarBottom - diskH * 0.5 + 0.002;
   }
-  group.add(namedMesh('Pommel_Main', geometry, materials.darkSteel));
+
+  const pommelMain = namedMesh('Pommel_Main', geometry, materials.darkSteel);
+  pommelMain.position.y = mainOffsetY;
+  group.add(pommelMain);
   root.add(group);
 }
 
 function addShaft(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials, baseY: number): number {
+  const sides = Math.max(6, Math.round(p.gripSides));
   const shaft = namedMesh(
     'Shaft_Main',
-    new THREE.CylinderGeometry(p.gripRadius * 0.82, p.gripRadius * 0.9, p.shaftLength, Math.max(6, Math.round(p.gripSides))),
+    new THREE.CylinderGeometry(p.gripRadius * 0.82, p.gripRadius * 0.9, p.shaftLength + 0.004, sides),
     p.kind === 'cane' ? materials.grip : materials.darkSteel,
   );
-  shaft.position.y = baseY + p.shaftLength * 0.5;
+  shaft.position.y = baseY + p.shaftLength * 0.5 - 0.002;
   root.add(shaft);
   return baseY + p.shaftLength;
+}
+
+function addBladeTangCollar(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials, baseY: number): void {
+  const collarH = 0.016;
+  const bolster = namedMesh(
+    'Blade_Tang_Collar',
+    new THREE.BoxGeometry(p.bladeThickness * 1.38, collarH, p.bladeWidth * 1.06),
+    materials.darkSteel,
+  );
+  bolster.position.y = baseY + collarH * 0.5 - 0.002;
+  root.add(bolster);
 }
 
 function addMace(root: THREE.Group, p: KolmoParams, materials: WeaponMaterials, baseY: number): void {
@@ -296,13 +382,23 @@ function addHandSockets(root: THREE.Group, label: 'Primary' | 'Secondary', hand:
   const palm = new THREE.Object3D();
   palm.name = `IK_Palm_${label}`;
   palm.position.set(...hand.palm);
+  palm.scale.set(1, 1, 1);
   palm.userData.socketId = label === 'Primary' ? 'grip_primary' : 'grip_secondary';
   root.add(palm);
+
+  const gripSocket = new THREE.Object3D();
+  gripSocket.name = label === 'Primary' ? 'Socket_Grip_R' : 'Socket_Grip_Offhand_L';
+  gripSocket.position.set(...hand.palm);
+  gripSocket.scale.set(1, 1, 1);
+  gripSocket.userData.socketId = gripSocket.name;
+  root.add(gripSocket);
+
   for (const finger of Object.keys(hand.fingers) as (keyof FingerPoints)[]) {
     const socket = new THREE.Object3D();
     const fingerName = finger[0].toUpperCase() + finger.slice(1);
     socket.name = `IK_${fingerName}_${label}`;
     socket.position.set(...hand.fingers[finger]);
+    socket.scale.set(1, 1, 1);
     socket.userData.socketId = `finger_${finger}_${prefix}`;
     root.add(socket);
   }
@@ -339,16 +435,41 @@ export function buildMeleeWeapon(p: KolmoParams, primaryHand: HandGrip, offHand:
 
   if (['short_sword', 'long_sword', 'heavy_sword', 'scimitar', 'dagger', 'hatchet'].includes(p.kind)) {
     const headBase = p.kind === 'hatchet' ? addShaft(root, p, materials, bladeBase) : bladeBase;
+    if (p.kind === 'hatchet') {
+      const collar = namedMesh(
+        'Hatchet_Tang_Collar',
+        new THREE.CylinderGeometry(p.gripRadius * 0.98, p.gripRadius * 0.92, 0.022, 8),
+        materials.darkSteel,
+      );
+      collar.position.y = headBase - 0.008;
+      root.add(collar);
+    } else {
+      addBladeTangCollar(root, p, materials, headBase);
+    }
     const blade = namedMesh('Blade_Main', buildBladeGeometry(p), materials.steel);
-    blade.position.y = headBase;
+    blade.position.y = p.kind === 'hatchet' ? headBase - 0.012 : headBase;
     root.add(blade);
   } else if (p.kind === 'spear') {
     const headBase = addShaft(root, p, materials, bladeBase);
+    const spearCollar = namedMesh(
+      'Spear_Tang_Collar',
+      new THREE.CylinderGeometry(p.gripRadius * 0.96, p.gripRadius * 0.88, 0.024, 8),
+      materials.darkSteel,
+    );
+    spearCollar.position.y = headBase - 0.004;
+    root.add(spearCollar);
     const head = namedMesh('Spear_Head', buildSpearheadGeometry(p), materials.steel);
     head.position.y = headBase;
     root.add(head);
   } else if (p.kind === 'mace') {
     const headBase = addShaft(root, p, materials, bladeBase);
+    const maceCollar = namedMesh(
+      'Mace_Tang_Collar',
+      new THREE.CylinderGeometry(p.gripRadius * 1.15, p.gripRadius * 0.92, 0.024, 8),
+      materials.darkSteel,
+    );
+    maceCollar.position.y = headBase - 0.004;
+    root.add(maceCollar);
     addMace(root, p, materials, headBase);
   } else if (p.kind === 'bright_saber') {
     addBrightSaber(root, p, materials, bladeBase);
