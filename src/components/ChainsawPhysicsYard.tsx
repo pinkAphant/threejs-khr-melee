@@ -48,12 +48,12 @@ function ChainDrive({
   centerY: number;
   localCenterY: number;
 }) {
-  const throttle = useMeleeStore((state) => state.throttle);
   const telemetryStep = useRef(0);
   const hitsRef = useRef(0);
   const damageRef = useRef(0);
   const phaseRef = useRef(0);
   useBeforePhysicsStep((world) => {
+    const throttle = useMeleeStore.getState().throttle;
     const dt = Math.max(world.timestep || 1 / 60, 1e-4);
     let averageY = 0;
     let averageZ = 0;
